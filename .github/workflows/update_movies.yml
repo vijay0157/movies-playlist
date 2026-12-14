@@ -2,7 +2,7 @@ name: Update FilmyFly 1080p Playlist
 
 on:
   schedule:
-    - cron: '0 */12 * * *' # हर 12 घंटे में ऑटोमैटिक रन होगा
+    - cron: '0 * * * *' # हर घंटे में ऑटोमैटिक रन होगा
   workflow_dispatch: # मैन्युअली भी रन करने का बटन मिलेगा
 
 permissions:
@@ -35,5 +35,5 @@ jobs:
       run: |
         git config --global user.name "github-actions[bot]"
         git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add playlist.m3u
+        git add playlist.m3u next_page.txt
         git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update 1080p movie playlist [skip ci]" && git push)
