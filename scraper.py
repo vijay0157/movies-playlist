@@ -1,10 +1,14 @@
+import os
 import re
 import requests
 from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
 BASE_URL = "https://filmyfly.haus"
-TOTAL_PAGES = 10  # इसे बाद में अपनी जरूरत के हिसाब से बढ़ा या घटा सकते हैं
+MAX_PAGE = 113
+PAGES_PER_RUN = 10
+LATEST_PAGES = 2
+STATE_FILE = "next_page.txt"
 OUTPUT_PLAYLIST = "playlist.m3u"
 # =======================================================
 
@@ -24,10 +28,30 @@ def get_soup(url):
         print(f"Error fetching {url}: {e}")
     return None
 
-def scrape_movies():
+def get_page_range():
+    if os.path.exists(STATE_FILE):
+        val = open(STATE_FILE, 'r', encoding='utf-8').read().strip()
+        if val.upper() == "DONE":
+            return 1, LATEST_PAGES, False
+        try:
+            start = int(val)
+            if start > MAX_PAGE:
+                return 1, LATEST_PAGES, False
+            end = min(start + PAGES_PER_RUN - 1, MAX_PAGE)
+            return start, end, True
+        except ValueError:
+            pass
+    return 11, min(11 + PAGES_PER_RUN - 1, MAX_PAGE), True
+
+def save_next_page(end_page):
+    with open(STATE_FILE, 'w', encoding='utf-8') as f:
+        f.write("DONE\n" if end_page >= MAX_PAGE else f"{end_page + 1}\n")
+
+def scrape_movies(start_page, end_page, existing_titles=None):
     movies_data = []
+    existing_titles = existing_titles or set()
     
-    for page in range(1, TOTAL_PAGES + 1):
+    for page in range(start_page, end_page + 1):
         page_url = f"{BASE_URL}/" if page == 1 else f"{BASE_URL}/?page={page}"
         print(f"Scraping page: {page_url}")
         
@@ -45,6 +69,8 @@ def scrape_movies():
                     continue
                 
                 movie_title = title_tag.get_text(strip=True)
+                if movie_title in existing_titles:
+                    continue
                 relative_movie_link = link_tag.get('href')
                 movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
                 
@@ -119,17 +145,49 @@ def scrape_movies():
                 
     return movies_data
 
-def update_playlist(movies):
+def load_existing_playlist():
+    existing = []
+    if not os.path.exists(OUTPUT_PLAYLIST):
+        return existing
+    with open(OUTPUT_PLAYLIST, 'r', encoding='utf-8') as f:
+        lines = [l.strip() for l in f if l.strip()]
+    cur_title, cur_poster = None, ""
+    for line in lines:
+        if line.startswith("#EXTINF:"):
+            cur_title = line.split(",", 1)[1].strip() if "," in line else "Movie"
+            m = re.search(r'tvg-logo="([^"]*)"', line)
+            cur_poster = m.group(1) if m else ""
+        elif line.startswith("http://") or line.startswith("https://"):
+            if cur_title:
+                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line})
+            cur_title, cur_poster = None, ""
+    return existing
+
+def update_playlist(movies, prepend=False):
+    existing = load_existing_playlist()
+    seen = set()
+    merged = []
+    ordered = (movies + existing) if prepend else (existing + movies)
+    for m in ordered:
+        link = m['download_link']
+        if link not in seen:
+            seen.add(link)
+            merged.append(m)
     with open(OUTPUT_PLAYLIST, 'w', encoding='utf-8') as f:
         f.write("#EXTM3U\n")
-        for m in movies:
+        for m in merged:
             f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}" ,{m["title"]}\n')
             f.write(f'{m["download_link"]}\n')
-    print(f"Playlist updated successfully with {len(movies)} items!")
+    print(f"Playlist updated successfully with {len(merged)} items!")
 
 if __name__ == "__main__":
-    movies = scrape_movies()
+    start_page, end_page, is_backfill = get_page_range()
+    print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
+    existing_titles = {m['title'] for m in load_existing_playlist()}
+    movies = scrape_movies(start_page, end_page, existing_titles)
     if movies:
-        update_playlist(movies)
+        update_playlist(movies, prepend=(not is_backfill))
     else:
-        print("No movies found.")
+        print("No new movies found.")
+    if is_backfill:
+        save_next_page(end_page)
