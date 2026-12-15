@@ -51,7 +51,7 @@ def save_next_page(end_page):
     with open(STATE_FILE, 'w', encoding='utf-8') as f:
         f.write("DONE\n" if end_page >= MAX_PAGE else f"{end_page + 1}\n")
 
-def scrape_single_item(item, existing_titles):
+def scrape_single_item(item, existing_map):
     try:
         # 1. Title & Movie Link निकालना
         title_tag = item.find('div', class_='row-title')
@@ -60,8 +60,9 @@ def scrape_single_item(item, existing_titles):
             return None
 
         movie_title = title_tag.get_text(strip=True)
-        if movie_title in existing_titles:
-            return None
+        prev = existing_map.get(movie_title)
+        if prev and (prev.get('qualities') or prev.get('parts') or prev.get('watch')):
+            return prev
         relative_movie_link = link_tag.get('href')
         movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
 
@@ -219,9 +220,9 @@ def scrape_single_item(item, existing_titles):
         print(f"Error parsing item: {e}")
     return None
 
-def scrape_movies(start_page, end_page, existing_titles=None):
+def scrape_movies(start_page, end_page, existing_map=None):
     movies_data = []
-    existing_titles = existing_titles or set()
+    existing_map = existing_map or {}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         for page in range(start_page, end_page + 1):
@@ -233,7 +234,7 @@ def scrape_movies(start_page, end_page, existing_titles=None):
                 continue
 
             items = soup.find_all('div', class_='A10')
-            results = list(executor.map(lambda it: scrape_single_item(it, existing_titles), items))
+            results = list(executor.map(lambda it: scrape_single_item(it, existing_map), items))
             for r in results:
                 if r:
                     movies_data.append(r)
@@ -287,11 +288,8 @@ def update_playlist(movies, prepend=False):
 if __name__ == "__main__":
     start_page, end_page, is_backfill = get_page_range()
     print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
-    existing_titles = {
-        m['title'] for m in load_existing_playlist()
-        if m.get('qualities') or m.get('parts') or m.get('watch')
-    }
-    movies = scrape_movies(start_page, end_page, existing_titles)
+    existing_map = {m['title']: m for m in load_existing_playlist()}
+    movies = scrape_movies(start_page, end_page, existing_map)
     if movies:
         update_playlist(movies, prepend=(start_page == 1))
     else:
