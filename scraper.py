@@ -1,6 +1,4 @@
-import base64
 import concurrent.futures
-import json
 import os
 import re
 import requests
@@ -61,7 +59,7 @@ def scrape_single_item(item, existing_map):
 
         movie_title = title_tag.get_text(strip=True)
         prev = existing_map.get(movie_title)
-        if prev and prev.get('watch'):
+        if prev and (prev.get('qualities') or prev.get('parts')):
             return prev
         relative_movie_link = link_tag.get('href')
         movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
@@ -198,20 +196,6 @@ def scrape_single_item(item, existing_map):
                     final_link = href.replace("/drive/", "/cloud/")
                     break
 
-        watch_url = ""
-        cfg_m = re.search(r'var\s+config\s*=\s*(\{[^}]+\})', str(final_soup))
-        if cfg_m:
-            try:
-                cfg = json.loads(cfg_m.group(1))
-                imdb_id = (cfg.get("imdb") or "").strip()
-                if imdb_id:
-                    b64_imdb = base64.b64encode(imdb_id.encode('utf-8')).decode('ascii')
-                    watch_url = f"https://new3.dotplay.cfd/get_link/{b64_imdb}"
-                    if cfg.get("season") is not None:
-                        watch_url += f"&season={cfg['season']}"
-            except Exception:
-                pass
-
         if final_link:
             print(f"Added link ({len(valid_parts)} parts) for: {movie_title}")
             return {
@@ -219,8 +203,7 @@ def scrape_single_item(item, existing_map):
                 'poster': poster_url,
                 'download_link': final_link,
                 'qualities': qualities_str,
-                'parts': parts_str,
-                'watch': watch_url
+                'parts': parts_str
             }
     except Exception as e:
         print(f"Error parsing item: {e}")
@@ -253,7 +236,7 @@ def load_existing_playlist():
         return existing
     with open(OUTPUT_PLAYLIST, 'r', encoding='utf-8') as f:
         lines = [l.strip() for l in f if l.strip()]
-    cur_title, cur_poster, cur_qualities, cur_parts, cur_watch = None, "", "", "", ""
+    cur_title, cur_poster, cur_qualities, cur_parts = None, "", "", ""
     for line in lines:
         if line.startswith("#EXTINF:"):
             cur_title = line.split(",", 1)[1].strip() if "," in line else "Movie"
@@ -263,12 +246,10 @@ def load_existing_playlist():
             cur_qualities = qm.group(1) if qm else ""
             pm = re.search(r'parts="([^"]*)"', line)
             cur_parts = pm.group(1) if pm else ""
-            wm = re.search(r'watch="([^"]*)"', line)
-            cur_watch = wm.group(1) if wm else ""
         elif line.startswith("http://") or line.startswith("https://"):
             if cur_title:
-                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line, 'qualities': cur_qualities, 'parts': cur_parts, 'watch': cur_watch})
-            cur_title, cur_poster, cur_qualities, cur_parts, cur_watch = None, "", "", "", ""
+                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line, 'qualities': cur_qualities, 'parts': cur_parts})
+            cur_title, cur_poster, cur_qualities, cur_parts = None, "", "", ""
     return existing
 
 def update_playlist(movies, prepend=False):
@@ -289,8 +270,7 @@ def update_playlist(movies, prepend=False):
             ps = m.get("parts", "").replace("/drive/", "/cloud/")
             q_attr = f' qualities="{qs}"' if qs else ""
             p_attr = f' parts="{ps}"' if ps else ""
-            w_attr = f' watch="{m["watch"]}"' if m.get("watch") else ""
-            f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}"{q_attr}{p_attr}{w_attr} ,{m["title"]}\n')
+            f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}"{q_attr}{p_attr} ,{m["title"]}\n')
             f.write(f'{dl}\n')
     print(f"Playlist updated successfully with {len(merged)} items!")
 
