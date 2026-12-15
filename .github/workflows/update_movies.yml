@@ -2,7 +2,7 @@ name: Update FilmyFly 1080p Playlist
 
 on:
   schedule:
-    - cron: '0 * * * *' # हर घंटे में ऑटोमैटिक रन होगा
+    - cron: '23 * * * *' # हर घंटे :23 पर ऑटोमैटिक रन होगा (off-peak minute)
   workflow_dispatch: # मैन्युअली भी रन करने का बटन मिलेगा
 
 permissions:
