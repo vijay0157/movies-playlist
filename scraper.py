@@ -133,7 +133,7 @@ def scrape_single_item(item, existing_map):
                 a_tag = node.find('a')
                 if a_tag and a_tag.get('href'):
                     txt = a_tag.get_text().lower()
-                    href = a_tag.get('href')
+                    href = a_tag.get('href').replace("/drive/", "/cloud/")
                     if "contact" in href:
                         continue
                     is_zip_btn = ("-zip" in txt or " zip" in txt or "zip}" in txt or current_part == "ZIP")
@@ -189,7 +189,7 @@ def scrape_single_item(item, existing_map):
                 href = a.get('href')
                 txt = a.get_text().lower()
                 if href and ('1080' in txt or 'hd' in txt or 'filesdl' in href or 'drive' in href) and 'contact' not in href and 'index' not in href:
-                    final_link = href
+                    final_link = href.replace("/drive/", "/cloud/")
                     break
 
         watch_url = ""
@@ -278,11 +278,14 @@ def update_playlist(movies, prepend=False):
     with open(OUTPUT_PLAYLIST, 'w', encoding='utf-8') as f:
         f.write("#EXTM3U\n")
         for m in merged:
-            q_attr = f' qualities="{m["qualities"]}"' if m.get("qualities") else ""
-            p_attr = f' parts="{m["parts"]}"' if m.get("parts") else ""
+            dl = m["download_link"].replace("/drive/", "/cloud/")
+            qs = m.get("qualities", "").replace("/drive/", "/cloud/")
+            ps = m.get("parts", "").replace("/drive/", "/cloud/")
+            q_attr = f' qualities="{qs}"' if qs else ""
+            p_attr = f' parts="{ps}"' if ps else ""
             w_attr = f' watch="{m["watch"]}"' if m.get("watch") else ""
             f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}"{q_attr}{p_attr}{w_attr} ,{m["title"]}\n')
-            f.write(f'{m["download_link"]}\n')
+            f.write(f'{dl}\n')
     print(f"Playlist updated successfully with {len(merged)} items!")
 
 if __name__ == "__main__":
