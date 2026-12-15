@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 BASE_URL = "https://filmyfly.haus"
 MAX_PAGE = 113
 PAGES_PER_RUN = 10
-LATEST_PAGES = 2
+LATEST_PAGES = 1
 STATE_FILE = "next_page.txt"
 OUTPUT_PLAYLIST = "playlist.m3u"
 # =======================================================
@@ -105,22 +105,42 @@ def scrape_movies(start_page, end_page, existing_titles=None):
                 if not final_soup:
                     continue
                 
-                # 6. सही 1080p / HD डाउनलोड लिंक ढूँढना (फालतू/फुटर लिंक्स को छोड़कर)
-                final_link = ""
-                
-                # पहले .dlink क्लास के अंदर वाले डाउनलोड बटन चेक करें (जो सबसे सटीक होते हैं)
+                # 6. क्वालिटी लिंक्स (720p HEVC, 1080p HEVC/HD/WEB-DL, 2160p HEVC) निकालना
+                q_map = {}
+                fallback_link = ""
+
                 dlink_divs = final_soup.find_all('div', class_='dlink')
                 if dlink_divs:
-                    for dlink in reversed(dlink_divs):
+                    for dlink in dlink_divs:
                         a_tag = dlink.find('a')
                         if a_tag and a_tag.get('href'):
                             txt = a_tag.get_text().lower()
                             href = a_tag.get('href')
-                            # 1080p या सबसे हाई क्वालिटी वाला बटन चुनें और contact.html से बचें
-                            if ("1080" in txt or "hd" in txt or "cloud" in href) and "contact" not in href:
-                                final_link = href
-                                break
-                
+                            if "contact" in href:
+                                continue
+                            if "720" in txt and "hevc" in txt:
+                                q_map.setdefault("720p HEVC", href)
+                            elif "1080" in txt and "hevc" in txt:
+                                q_map.setdefault("1080p HEVC", href)
+                            elif "1080" in txt and "web" in txt:
+                                q_map.setdefault("1080p WEB-DL", href)
+                            elif "1080" in txt:
+                                q_map.setdefault("1080p HD", href)
+                            elif "2160" in txt and "hevc" in txt:
+                                q_map.setdefault("2160p HEVC", href)
+                            if ("1080" in txt or "hd" in txt or "cloud" in href):
+                                fallback_link = href
+
+                # Default priority: 1080p HEVC -> 1080p HD -> 1080p WEB-DL -> 2160p HEVC -> 720p HEVC -> fallback
+                final_link = (
+                    q_map.get("1080p HEVC")
+                    or q_map.get("1080p HD")
+                    or q_map.get("1080p WEB-DL")
+                    or q_map.get("2160p HEVC")
+                    or q_map.get("720p HEVC")
+                    or fallback_link
+                )
+
                 # अगर ऊपर से न मिले, तो पेज के सभी लिंक्स में से आखिरी सही डाउनलोड लिंक ढूंढें
                 if not final_link:
                     all_links = final_soup.find_all('a')
@@ -130,14 +150,18 @@ def scrape_movies(start_page, end_page, existing_titles=None):
                         if href and ('1080' in txt or 'hd' in txt or 'filesdl' in href or 'drive' in href) and 'contact' not in href and 'index' not in href:
                             final_link = href
                             break
-                
+
+                q_order = ["720p HEVC", "1080p HEVC", "1080p HD", "1080p WEB-DL", "2160p HEVC"]
+                qualities_str = "|".join(f"{k}|{q_map[k]}" for k in q_order if k in q_map) if len(q_map) > 1 else ""
+
                 if final_link:
                     movies_data.append({
                         'title': movie_title,
                         'poster': poster_url,
-                        'download_link': final_link
+                        'download_link': final_link,
+                        'qualities': qualities_str
                     })
-                    print(f"Added best HD link for: {movie_title}")
+                    print(f"Added link ({len(q_map)} qualities) for: {movie_title}")
                     
             except Exception as e:
                 print(f"Error parsing item: {e}")
@@ -151,16 +175,18 @@ def load_existing_playlist():
         return existing
     with open(OUTPUT_PLAYLIST, 'r', encoding='utf-8') as f:
         lines = [l.strip() for l in f if l.strip()]
-    cur_title, cur_poster = None, ""
+    cur_title, cur_poster, cur_qualities = None, "", ""
     for line in lines:
         if line.startswith("#EXTINF:"):
             cur_title = line.split(",", 1)[1].strip() if "," in line else "Movie"
             m = re.search(r'tvg-logo="([^"]*)"', line)
             cur_poster = m.group(1) if m else ""
+            qm = re.search(r'qualities="([^"]*)"', line)
+            cur_qualities = qm.group(1) if qm else ""
         elif line.startswith("http://") or line.startswith("https://"):
             if cur_title:
-                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line})
-            cur_title, cur_poster = None, ""
+                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line, 'qualities': cur_qualities})
+            cur_title, cur_poster, cur_qualities = None, "", ""
     return existing
 
 def update_playlist(movies, prepend=False):
@@ -169,21 +195,25 @@ def update_playlist(movies, prepend=False):
     merged = []
     ordered = (movies + existing) if prepend else (existing + movies)
     for m in ordered:
-        link = m['download_link']
-        if link not in seen:
-            seen.add(link)
+        key = m['title'] or m['download_link']
+        if key not in seen:
+            seen.add(key)
             merged.append(m)
     with open(OUTPUT_PLAYLIST, 'w', encoding='utf-8') as f:
         f.write("#EXTM3U\n")
         for m in merged:
-            f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}" ,{m["title"]}\n')
+            q_attr = f' qualities="{m["qualities"]}"' if m.get("qualities") else ""
+            f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}"{q_attr} ,{m["title"]}\n')
             f.write(f'{m["download_link"]}\n')
     print(f"Playlist updated successfully with {len(merged)} items!")
 
 if __name__ == "__main__":
     start_page, end_page, is_backfill = get_page_range()
     print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
-    existing_titles = {m['title'] for m in load_existing_playlist()}
+    existing_titles = {
+        m['title'] for m in load_existing_playlist()
+        if is_backfill or m.get('qualities')
+    }
     movies = scrape_movies(start_page, end_page, existing_titles)
     if movies:
         update_playlist(movies, prepend=(not is_backfill))
