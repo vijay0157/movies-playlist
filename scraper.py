@@ -61,7 +61,7 @@ def scrape_single_item(item, existing_map):
 
         movie_title = title_tag.get_text(strip=True)
         prev = existing_map.get(movie_title)
-        if prev and (prev.get('qualities') or prev.get('parts') or prev.get('watch')):
+        if prev and prev.get('watch'):
             return prev
         relative_movie_link = link_tag.get('href')
         movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
@@ -109,6 +109,10 @@ def scrape_single_item(item, existing_map):
                 return "1080p HD"
             if "2160" in txt and "hevc" in txt:
                 return "2160p HEVC"
+            if "2160" in txt and "web" in txt:
+                return "2160p WEB-DL"
+            if "2160" in txt:
+                return "2160p HD"
             return None
 
         def pick_best(qm, fb=""):
@@ -117,6 +121,8 @@ def scrape_single_item(item, existing_map):
                 or qm.get("1080p HD")
                 or qm.get("1080p WEB-DL")
                 or qm.get("2160p HEVC")
+                or qm.get("2160p HD")
+                or qm.get("2160p WEB-DL")
                 or qm.get("720p HEVC")
                 or fb
             )
@@ -178,7 +184,7 @@ def scrape_single_item(item, existing_map):
         elif len(valid_parts) == 1:
             final_link = valid_parts[0][1]
             q_map = valid_parts[0][2]
-            q_order = ["720p HEVC", "1080p HEVC", "1080p HD", "1080p WEB-DL", "2160p HEVC"]
+            q_order = ["720p HEVC", "1080p HEVC", "1080p HD", "1080p WEB-DL", "2160p HEVC", "2160p HD", "2160p WEB-DL"]
             qualities_str = "|".join(f"{k}|{q_map[k]}" for k in q_order if k in q_map) if len(q_map) > 1 else ""
         else:
             final_link = pick_best(zip_q_map, zip_fallback)
