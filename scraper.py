@@ -1,3 +1,6 @@
+import base64
+import concurrent.futures
+import json
 import os
 import re
 import requests
@@ -5,9 +8,10 @@ from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
 BASE_URL = "https://filmyfly.haus"
-MAX_PAGE = 113
-PAGES_PER_RUN = 10
+MAX_PAGE = 114
+PAGES_PER_RUN = 114
 LATEST_PAGES = 1
+MAX_WORKERS = 8
 STATE_FILE = "next_page.txt"
 OUTPUT_PLAYLIST = "playlist.m3u"
 # =======================================================
@@ -47,126 +51,193 @@ def save_next_page(end_page):
     with open(STATE_FILE, 'w', encoding='utf-8') as f:
         f.write("DONE\n" if end_page >= MAX_PAGE else f"{end_page + 1}\n")
 
+def scrape_single_item(item, existing_titles):
+    try:
+        # 1. Title & Movie Link निकालना
+        title_tag = item.find('div', class_='row-title')
+        link_tag = item.find('a')
+        if not title_tag or not link_tag:
+            return None
+
+        movie_title = title_tag.get_text(strip=True)
+        if movie_title in existing_titles:
+            return None
+        relative_movie_link = link_tag.get('href')
+        movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
+
+        # 2. Poster Image URL बदलना
+        img_tag = item.find('img')
+        poster_url = ""
+        if img_tag:
+            raw_poster = img_tag.get('src') or img_tag.get('data-src')
+            if raw_poster:
+                poster_url = raw_poster.replace('60-65-2x', '280-380-3x')
+
+        print(f"Processing movie: {movie_title}")
+
+        # 3. Movie Page को बैकग्राउंड में खोलना
+        movie_soup = get_soup(movie_link)
+        if not movie_soup:
+            return None
+
+        # 4. "Download This Movie" वाला रीडायरेक्ट लिंक ढूँढना
+        dlbtn_div = movie_soup.find('div', class_='dlbtn')
+        if not dlbtn_div:
+            return None
+
+        redirect_a = dlbtn_div.find('a')
+        if not redirect_a:
+            return None
+
+        redirect_link = redirect_a.get('href')
+
+        # 5. रीडायरेक्ट लिंक को खोलकर फाइनल डाउनलोड पेज तक पहुँचना
+        final_soup = get_soup(redirect_link)
+        if not final_soup:
+            return None
+
+        # 6. क्वालिटी और स्प्लिट पार्ट्स (Part-01, Part-02...) निकालना (Zip को छोड़कर जब तक जरूरी न हो)
+        def classify_btn(txt, href):
+            if "720" in txt and "hevc" in txt:
+                return "720p HEVC"
+            if "1080" in txt and "hevc" in txt:
+                return "1080p HEVC"
+            if "1080" in txt and "web" in txt:
+                return "1080p WEB-DL"
+            if "1080" in txt:
+                return "1080p HD"
+            if "2160" in txt and "hevc" in txt:
+                return "2160p HEVC"
+            return None
+
+        def pick_best(qm, fb=""):
+            return (
+                qm.get("1080p HEVC")
+                or qm.get("1080p HD")
+                or qm.get("1080p WEB-DL")
+                or qm.get("2160p HEVC")
+                or qm.get("720p HEVC")
+                or fb
+            )
+
+        parts_data = {}
+        parts_order = []
+        zip_q_map = {}
+        zip_fallback = ""
+        current_part = "MAIN"
+        part_pat = re.compile(r'(Part[-\s]*0*\d+(?:\s*\([^)]*\))?)', re.I)
+
+        for node in final_soup.descendants:
+            if getattr(node, 'name', None) == 'div' and 'dlink' in (node.get('class') or []):
+                a_tag = node.find('a')
+                if a_tag and a_tag.get('href'):
+                    txt = a_tag.get_text().lower()
+                    href = a_tag.get('href')
+                    if "contact" in href:
+                        continue
+                    is_zip_btn = ("-zip" in txt or " zip" in txt or "zip}" in txt or current_part == "ZIP")
+                    q_key = classify_btn(txt, href)
+                    if is_zip_btn:
+                        if q_key:
+                            zip_q_map.setdefault(q_key, href)
+                        if "1080" in txt or "hd" in txt or "cloud" in href:
+                            zip_fallback = href
+                    else:
+                        if current_part not in parts_data:
+                            parts_data[current_part] = {'q': {}, 'fb': ''}
+                            parts_order.append(current_part)
+                        if q_key:
+                            parts_data[current_part]['q'].setdefault(q_key, href)
+                        if "1080" in txt or "hd" in txt or "cloud" in href:
+                            parts_data[current_part]['fb'] = href
+            elif isinstance(node, str):
+                if node.find_parent('div', class_='dlink'):
+                    continue
+                t_str = node.strip()
+                if t_str and len(t_str) <= 90:
+                    pm = part_pat.search(t_str)
+                    if pm:
+                        current_part = re.sub(r'\s+', ' ', pm.group(1)).strip()
+                    elif "zip" in t_str.lower() and ("ep" in t_str.lower() or "audio" in t_str.lower()):
+                        current_part = "ZIP"
+
+        parts_str = ""
+        qualities_str = ""
+        final_link = ""
+
+        valid_parts = []
+        for p_lbl in parts_order:
+            best = pick_best(parts_data[p_lbl]['q'], parts_data[p_lbl]['fb'])
+            if best:
+                valid_parts.append((p_lbl, best, parts_data[p_lbl]['q']))
+
+        if len(valid_parts) > 1:
+            final_link = valid_parts[0][1]
+            parts_str = "|".join(f"{p_lbl}|{p_url}" for p_lbl, p_url, _ in valid_parts)
+        elif len(valid_parts) == 1:
+            final_link = valid_parts[0][1]
+            q_map = valid_parts[0][2]
+            q_order = ["720p HEVC", "1080p HEVC", "1080p HD", "1080p WEB-DL", "2160p HEVC"]
+            qualities_str = "|".join(f"{k}|{q_map[k]}" for k in q_order if k in q_map) if len(q_map) > 1 else ""
+        else:
+            final_link = pick_best(zip_q_map, zip_fallback)
+
+        if not final_link:
+            all_links = final_soup.find_all('a')
+            for a in reversed(all_links):
+                href = a.get('href')
+                txt = a.get_text().lower()
+                if href and ('1080' in txt or 'hd' in txt or 'filesdl' in href or 'drive' in href) and 'contact' not in href and 'index' not in href:
+                    final_link = href
+                    break
+
+        watch_url = ""
+        cfg_m = re.search(r'var\s+config\s*=\s*(\{[^}]+\})', str(final_soup))
+        if cfg_m:
+            try:
+                cfg = json.loads(cfg_m.group(1))
+                imdb_id = (cfg.get("imdb") or "").strip()
+                if imdb_id:
+                    b64_imdb = base64.b64encode(imdb_id.encode('utf-8')).decode('ascii')
+                    watch_url = f"https://new3.dotplay.cfd/get_link/{b64_imdb}"
+                    if cfg.get("season") is not None:
+                        watch_url += f"&season={cfg['season']}"
+            except Exception:
+                pass
+
+        if final_link:
+            print(f"Added link ({len(valid_parts)} parts) for: {movie_title}")
+            return {
+                'title': movie_title,
+                'poster': poster_url,
+                'download_link': final_link,
+                'qualities': qualities_str,
+                'parts': parts_str,
+                'watch': watch_url
+            }
+    except Exception as e:
+        print(f"Error parsing item: {e}")
+    return None
+
 def scrape_movies(start_page, end_page, existing_titles=None):
     movies_data = []
     existing_titles = existing_titles or set()
-    
-    for page in range(start_page, end_page + 1):
-        page_url = f"{BASE_URL}/" if page == 1 else f"{BASE_URL}/?page={page}"
-        print(f"Scraping page: {page_url}")
-        
-        soup = get_soup(page_url)
-        if not soup:
-            continue
-            
-        items = soup.find_all('div', class_='A10')
-        for item in items:
-            try:
-                # 1. Title & Movie Link निकालना
-                title_tag = item.find('div', class_='row-title')
-                link_tag = item.find('a')
-                if not title_tag or not link_tag:
-                    continue
-                
-                movie_title = title_tag.get_text(strip=True)
-                if movie_title in existing_titles:
-                    continue
-                relative_movie_link = link_tag.get('href')
-                movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
-                
-                # 2. Poster Image URL बदलना
-                img_tag = item.find('img')
-                poster_url = ""
-                if img_tag:
-                    raw_poster = img_tag.get('src') or img_tag.get('data-src')
-                    if raw_poster:
-                        poster_url = raw_poster.replace('60-65-2x', '280-380-3x')
-                
-                print(f"Processing movie: {movie_title}")
-                
-                # 3. Movie Page को बैकग्राउंड में खोलना
-                movie_soup = get_soup(movie_link)
-                if not movie_soup:
-                    continue
-                
-                # 4. "Download This Movie" वाला रीडायरेक्ट लिंक ढूँढना
-                dlbtn_div = movie_soup.find('div', class_='dlbtn')
-                if not dlbtn_div:
-                    continue
-                
-                redirect_a = dlbtn_div.find('a')
-                if not redirect_a:
-                    continue
-                    
-                redirect_link = redirect_a.get('href')
-                
-                # 5. रीडायरेक्ट लिंक को खोलकर फाइनल डाउनलोड पेज तक पहुँचना
-                final_soup = get_soup(redirect_link)
-                if not final_soup:
-                    continue
-                
-                # 6. क्वालिटी लिंक्स (720p HEVC, 1080p HEVC/HD/WEB-DL, 2160p HEVC) निकालना
-                q_map = {}
-                fallback_link = ""
 
-                dlink_divs = final_soup.find_all('div', class_='dlink')
-                if dlink_divs:
-                    for dlink in dlink_divs:
-                        a_tag = dlink.find('a')
-                        if a_tag and a_tag.get('href'):
-                            txt = a_tag.get_text().lower()
-                            href = a_tag.get('href')
-                            if "contact" in href:
-                                continue
-                            if "720" in txt and "hevc" in txt:
-                                q_map.setdefault("720p HEVC", href)
-                            elif "1080" in txt and "hevc" in txt:
-                                q_map.setdefault("1080p HEVC", href)
-                            elif "1080" in txt and "web" in txt:
-                                q_map.setdefault("1080p WEB-DL", href)
-                            elif "1080" in txt:
-                                q_map.setdefault("1080p HD", href)
-                            elif "2160" in txt and "hevc" in txt:
-                                q_map.setdefault("2160p HEVC", href)
-                            if ("1080" in txt or "hd" in txt or "cloud" in href):
-                                fallback_link = href
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+        for page in range(start_page, end_page + 1):
+            page_url = f"{BASE_URL}/" if page == 1 else f"{BASE_URL}/?page={page}"
+            print(f"Scraping page: {page_url}")
 
-                # Default priority: 1080p HEVC -> 1080p HD -> 1080p WEB-DL -> 2160p HEVC -> 720p HEVC -> fallback
-                final_link = (
-                    q_map.get("1080p HEVC")
-                    or q_map.get("1080p HD")
-                    or q_map.get("1080p WEB-DL")
-                    or q_map.get("2160p HEVC")
-                    or q_map.get("720p HEVC")
-                    or fallback_link
-                )
-
-                # अगर ऊपर से न मिले, तो पेज के सभी लिंक्स में से आखिरी सही डाउनलोड लिंक ढूंढें
-                if not final_link:
-                    all_links = final_soup.find_all('a')
-                    for a in reversed(all_links):
-                        href = a.get('href')
-                        txt = a.get_text().lower()
-                        if href and ('1080' in txt or 'hd' in txt or 'filesdl' in href or 'drive' in href) and 'contact' not in href and 'index' not in href:
-                            final_link = href
-                            break
-
-                q_order = ["720p HEVC", "1080p HEVC", "1080p HD", "1080p WEB-DL", "2160p HEVC"]
-                qualities_str = "|".join(f"{k}|{q_map[k]}" for k in q_order if k in q_map) if len(q_map) > 1 else ""
-
-                if final_link:
-                    movies_data.append({
-                        'title': movie_title,
-                        'poster': poster_url,
-                        'download_link': final_link,
-                        'qualities': qualities_str
-                    })
-                    print(f"Added link ({len(q_map)} qualities) for: {movie_title}")
-                    
-            except Exception as e:
-                print(f"Error parsing item: {e}")
+            soup = get_soup(page_url)
+            if not soup:
                 continue
-                
+
+            items = soup.find_all('div', class_='A10')
+            results = list(executor.map(lambda it: scrape_single_item(it, existing_titles), items))
+            for r in results:
+                if r:
+                    movies_data.append(r)
+
     return movies_data
 
 def load_existing_playlist():
@@ -175,7 +246,7 @@ def load_existing_playlist():
         return existing
     with open(OUTPUT_PLAYLIST, 'r', encoding='utf-8') as f:
         lines = [l.strip() for l in f if l.strip()]
-    cur_title, cur_poster, cur_qualities = None, "", ""
+    cur_title, cur_poster, cur_qualities, cur_parts, cur_watch = None, "", "", "", ""
     for line in lines:
         if line.startswith("#EXTINF:"):
             cur_title = line.split(",", 1)[1].strip() if "," in line else "Movie"
@@ -183,10 +254,14 @@ def load_existing_playlist():
             cur_poster = m.group(1) if m else ""
             qm = re.search(r'qualities="([^"]*)"', line)
             cur_qualities = qm.group(1) if qm else ""
+            pm = re.search(r'parts="([^"]*)"', line)
+            cur_parts = pm.group(1) if pm else ""
+            wm = re.search(r'watch="([^"]*)"', line)
+            cur_watch = wm.group(1) if wm else ""
         elif line.startswith("http://") or line.startswith("https://"):
             if cur_title:
-                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line, 'qualities': cur_qualities})
-            cur_title, cur_poster, cur_qualities = None, "", ""
+                existing.append({'title': cur_title, 'poster': cur_poster, 'download_link': line, 'qualities': cur_qualities, 'parts': cur_parts, 'watch': cur_watch})
+            cur_title, cur_poster, cur_qualities, cur_parts, cur_watch = None, "", "", "", ""
     return existing
 
 def update_playlist(movies, prepend=False):
@@ -203,7 +278,9 @@ def update_playlist(movies, prepend=False):
         f.write("#EXTM3U\n")
         for m in merged:
             q_attr = f' qualities="{m["qualities"]}"' if m.get("qualities") else ""
-            f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}"{q_attr} ,{m["title"]}\n')
+            p_attr = f' parts="{m["parts"]}"' if m.get("parts") else ""
+            w_attr = f' watch="{m["watch"]}"' if m.get("watch") else ""
+            f.write(f'#EXTINF:-1 tvg-logo="{m["poster"]}"{q_attr}{p_attr}{w_attr} ,{m["title"]}\n')
             f.write(f'{m["download_link"]}\n')
     print(f"Playlist updated successfully with {len(merged)} items!")
 
@@ -212,11 +289,11 @@ if __name__ == "__main__":
     print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
     existing_titles = {
         m['title'] for m in load_existing_playlist()
-        if is_backfill or m.get('qualities')
+        if m.get('qualities') or m.get('parts') or m.get('watch')
     }
     movies = scrape_movies(start_page, end_page, existing_titles)
     if movies:
-        update_playlist(movies, prepend=(not is_backfill))
+        update_playlist(movies, prepend=(start_page == 1))
     else:
         print("No new movies found.")
     if is_backfill:
