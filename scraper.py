@@ -1,11 +1,13 @@
 import concurrent.futures
 import os
 import re
+from urllib.parse import urlsplit
 import requests
 from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
-BASE_URL = "https://filmyfly.free"
+ENTRY_URL = "https://filmyfly.haus/"
+BASE_URL = "https://filmyfly.ml"
 MAX_PAGE = 114
 PAGES_PER_RUN = 114
 LATEST_PAGES = 1
@@ -20,6 +22,19 @@ HEADERS = {
     "Cache-Control": "no-cache",
     "Pragma": "no-cache",
 }
+
+def resolve_base_url():
+    global BASE_URL
+    try:
+        r = requests.get(ENTRY_URL, headers=HEADERS, timeout=15, allow_redirects=True)
+        if r.status_code == 200 and r.url:
+            parts = urlsplit(r.url)
+            if parts.scheme and parts.netloc:
+                BASE_URL = f"{parts.scheme}://{parts.netloc}"
+                print(f"Resolved active BASE_URL: {BASE_URL}")
+                return
+    except Exception as e:
+        print(f"Could not resolve {ENTRY_URL}, using fallback {BASE_URL}: {e}")
 
 def get_soup(url):
     try:
@@ -275,6 +290,7 @@ def update_playlist(movies, prepend=False):
     print(f"Playlist updated successfully with {len(merged)} items!")
 
 if __name__ == "__main__":
+    resolve_base_url()
     start_page, end_page, is_backfill = get_page_range()
     print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
     existing_map = {m['title']: m for m in load_existing_playlist()}
