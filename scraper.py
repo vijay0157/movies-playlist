@@ -6,7 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
-ENTRY_URL = "https://filmyfly.ml/"
+ENTRY_URL = "https://filmyfly.haus/"
 BASE_URL = "https://filmyfly.ml"
 MAX_PAGE = 114
 PAGES_PER_RUN = 114
@@ -110,10 +110,18 @@ def scrape_single_item(item, existing_map):
         if not final_soup:
             return None
 
-        # 6. क्वालिटी और स्प्लिट पार्ट्स (Part-01, Part-02...) निकालना (Zip को छोड़कर जब तक जरूरी न हो)
+        # 6. क्वालिटी और स्प्लिट पार्ट्स (Part-01, Part-02...) निकालना (स्प्लिट पार्ट्स में Zip को प्राथमिकता)
         def classify_btn(txt, href):
+            if "480" in txt and "hevc" in txt:
+                return "480p HEVC"
+            if "480" in txt:
+                return "480p HD"
             if "720" in txt and "hevc" in txt:
                 return "720p HEVC"
+            if "720" in txt and "web" in txt:
+                return "720p WEB-DL"
+            if "720" in txt:
+                return "720p HD"
             if "1080" in txt and "hevc" in txt:
                 return "1080p HEVC"
             if "1080" in txt and "web" in txt:
@@ -128,6 +136,16 @@ def scrape_single_item(item, existing_map):
                 return "2160p HD"
             return None
 
+        Q_ORDER = [
+            "480p HEVC", "480p HD",
+            "720p HEVC", "720p HD", "720p WEB-DL",
+            "1080p HEVC", "1080p HD", "1080p WEB-DL",
+            "2160p HEVC", "2160p HD", "2160p WEB-DL",
+        ]
+
+        def format_qualities(qm):
+            return "|".join(f"{k}|{qm[k]}" for k in Q_ORDER if k in qm) if len(qm) > 1 else ""
+
         def pick_best(qm, fb=""):
             return (
                 qm.get("1080p HEVC")
@@ -137,6 +155,10 @@ def scrape_single_item(item, existing_map):
                 or qm.get("2160p HD")
                 or qm.get("2160p WEB-DL")
                 or qm.get("720p HEVC")
+                or qm.get("720p HD")
+                or qm.get("720p WEB-DL")
+                or qm.get("480p HEVC")
+                or qm.get("480p HD")
                 or fb
             )
 
@@ -191,16 +213,21 @@ def scrape_single_item(item, existing_map):
             if best:
                 valid_parts.append((p_lbl, best, parts_data[p_lbl]['q']))
 
+        zip_best = pick_best(zip_q_map, zip_fallback)
         if len(valid_parts) > 1:
-            final_link = valid_parts[0][1]
-            parts_str = "|".join(f"{p_lbl}|{p_url}" for p_lbl, p_url, _ in valid_parts)
+            if zip_best:
+                final_link = zip_best
+                qualities_str = format_qualities(zip_q_map)
+            else:
+                final_link = valid_parts[0][1]
+                parts_str = "|".join(f"{p_lbl}|{p_url}" for p_lbl, p_url, _ in valid_parts)
+                qualities_str = format_qualities(valid_parts[0][2])
         elif len(valid_parts) == 1:
             final_link = valid_parts[0][1]
-            q_map = valid_parts[0][2]
-            q_order = ["720p HEVC", "1080p HEVC", "1080p HD", "1080p WEB-DL", "2160p HEVC", "2160p HD", "2160p WEB-DL"]
-            qualities_str = "|".join(f"{k}|{q_map[k]}" for k in q_order if k in q_map) if len(q_map) > 1 else ""
+            qualities_str = format_qualities(valid_parts[0][2])
         else:
-            final_link = pick_best(zip_q_map, zip_fallback)
+            final_link = zip_best
+            qualities_str = format_qualities(zip_q_map)
 
         if not final_link:
             all_links = final_soup.find_all('a')
