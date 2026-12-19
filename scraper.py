@@ -6,7 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
-ENTRY_URL = "https://filmyfly.ml/"
+ENTRY_URL = "https://filmyfly.haus/"
 BASE_URL = "https://filmyfly.ml"
 MAX_PAGE = 114
 PAGES_PER_RUN = 114
@@ -64,7 +64,7 @@ def save_next_page(end_page):
     with open(STATE_FILE, 'w', encoding='utf-8') as f:
         f.write("DONE\n" if end_page >= MAX_PAGE else f"{end_page + 1}\n")
 
-def scrape_single_item(item, existing_map):
+def scrape_single_item(item, existing_map, force_rescrape=False):
     try:
         # 1. Title & Movie Link निकालना
         title_tag = item.find('div', class_='row-title')
@@ -74,7 +74,7 @@ def scrape_single_item(item, existing_map):
 
         movie_title = title_tag.get_text(strip=True)
         prev = existing_map.get(movie_title)
-        if prev and (prev.get('qualities') or prev.get('parts')):
+        if not force_rescrape and prev and (prev.get('qualities') or prev.get('parts')):
             return prev
         relative_movie_link = link_tag.get('href')
         movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
@@ -251,7 +251,7 @@ def scrape_single_item(item, existing_map):
         print(f"Error parsing item: {e}")
     return None
 
-def scrape_movies(start_page, end_page, existing_map=None):
+def scrape_movies(start_page, end_page, existing_map=None, force_rescrape=False):
     movies_data = []
     existing_map = existing_map or {}
 
@@ -265,7 +265,7 @@ def scrape_movies(start_page, end_page, existing_map=None):
                 continue
 
             items = soup.find_all('div', class_='A10')
-            results = list(executor.map(lambda it: scrape_single_item(it, existing_map), items))
+            results = list(executor.map(lambda it: scrape_single_item(it, existing_map, force_rescrape), items))
             for r in results:
                 if r:
                     movies_data.append(r)
@@ -294,8 +294,11 @@ def load_existing_playlist():
             cur_title, cur_poster, cur_qualities, cur_parts = None, "", "", ""
     return existing
 
-def update_playlist(movies, prepend=False):
+def update_playlist(movies, prepend=False, overwrite_existing=False):
     existing = load_existing_playlist()
+    if overwrite_existing:
+        fresh_map = {(m['title'] or m['download_link']): m for m in movies}
+        existing = [fresh_map.get(m['title'] or m['download_link'], m) for m in existing]
     seen = set()
     merged = []
     ordered = (movies + existing) if prepend else (existing + movies)
@@ -321,9 +324,9 @@ if __name__ == "__main__":
     start_page, end_page, is_backfill = get_page_range()
     print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
     existing_map = {m['title']: m for m in load_existing_playlist()}
-    movies = scrape_movies(start_page, end_page, existing_map)
+    movies = scrape_movies(start_page, end_page, existing_map, force_rescrape=is_backfill)
     if movies:
-        update_playlist(movies, prepend=(start_page == 1))
+        update_playlist(movies, prepend=(start_page == 1), overwrite_existing=is_backfill)
     else:
         print("No new movies found.")
     if is_backfill:
