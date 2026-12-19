@@ -6,7 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
-ENTRY_URL = "https://filmyfly.haus/"
+ENTRY_URL = "https://filmyfly.ml/"
 BASE_URL = "https://filmyfly.ml"
 MAX_PAGE = 114
 PAGES_PER_RUN = 114
