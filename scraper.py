@@ -117,24 +117,25 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
 
         # 6. क्वालिटी और स्प्लिट पार्ट्स (Part-01, Part-02...) निकालना (स्प्लिट पार्ट्स में Zip को प्राथमिकता)
         def classify_btn(txt, href):
+            is_10bit = "10bit" in txt or "10-bit" in txt
             if "480" in txt and "hevc" in txt:
-                return "480p HEVC"
+                return "480p HEVC 10bit" if is_10bit else "480p HEVC"
             if "480" in txt:
                 return "480p HD"
             if "720" in txt and "hevc" in txt:
-                return "720p HEVC"
+                return "720p HEVC 10bit" if is_10bit else "720p HEVC"
             if "720" in txt and "web" in txt:
                 return "720p WEB-DL"
             if "720" in txt:
                 return "720p HD"
             if "1080" in txt and "hevc" in txt:
-                return "1080p HEVC"
+                return "1080p HEVC 10bit" if is_10bit else "1080p HEVC"
             if "1080" in txt and "web" in txt:
                 return "1080p WEB-DL"
             if "1080" in txt:
                 return "1080p HD"
             if "2160" in txt and "hevc" in txt:
-                return "2160p HEVC"
+                return "2160p HEVC 10bit" if is_10bit else "2160p HEVC"
             if "2160" in txt and "web" in txt:
                 return "2160p WEB-DL"
             if "2160" in txt:
@@ -142,10 +143,10 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
             return None
 
         Q_ORDER = [
-            "480p HEVC", "480p HD",
-            "720p HEVC", "720p HD", "720p WEB-DL",
-            "1080p HEVC", "1080p HD", "1080p WEB-DL",
-            "2160p HEVC", "2160p HD", "2160p WEB-DL",
+            "480p HEVC", "480p HEVC 10bit", "480p HD",
+            "720p HEVC", "720p HEVC 10bit", "720p HD", "720p WEB-DL",
+            "1080p HEVC", "1080p HEVC 10bit", "1080p HD", "1080p WEB-DL",
+            "2160p HEVC", "2160p HEVC 10bit", "2160p HD", "2160p WEB-DL",
         ]
 
         def format_qualities(qm):
@@ -199,9 +200,9 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
                         if "1080" in txt or "hd" in txt or "cloud" in href:
                             zip_fallback = href
                     else:
-                        if q_key and current_part in parts_data and q_key in parts_data[current_part]['q']:
+                        if last_heading and q_key and current_part in parts_data and q_key in parts_data[current_part]['q']:
                             auto_part_idx += 1
-                            current_part = last_heading if last_heading and last_heading not in parts_data else f"Part-{auto_part_idx:02d}"
+                            current_part = last_heading if last_heading not in parts_data else f"Part-{auto_part_idx:02d}"
                             last_heading = ""
                         if current_part not in parts_data:
                             parts_data[current_part] = {'q': {}, 'fb': ''}
@@ -340,12 +341,14 @@ def update_playlist(movies, prepend=False, overwrite_existing=False):
     existing = load_existing_playlist()
     if overwrite_existing:
         fresh_map = {(m['title'] or m['download_link']): m for m in movies}
-        # Remove old unsplit single entry when fresh split entries exist for that base title
+        # Remove old unsplit single entry when fresh split entries exist, and old split entries when now unsplit
         split_bases = {re.sub(r'\s+\[[^\]]+\]$', '', m['title']) for m in movies if m['title'].endswith(']')}
+        unsplit_titles = {m['title'] for m in movies if not m['title'].endswith(']')}
         existing = [
             fresh_map.get(m['title'] or m['download_link'], m)
             for m in existing
-            if (m['title'] not in split_bases) or (m['title'] in fresh_map)
+            if ((m['title'] not in split_bases) and (re.sub(r'\s+\[[^\]]+\]$', '', m['title']) not in unsplit_titles))
+            or (m['title'] in fresh_map)
         ]
     seen = set()
     merged = []
@@ -381,5 +384,5 @@ if __name__ == "__main__":
         update_playlist(movies, prepend=(start_page == 1), overwrite_existing=is_backfill)
     else:
         print("No new movies found.")
-    if is_backfill and not force_all:
+    if is_backfill:
         save_next_page(end_page)
