@@ -6,7 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 
 # ==================== CONFIGURATION ====================
-ENTRY_URL = "https://filmyfly.ml/"
+ENTRY_URL = "https://filmyfly.haus/"
 BASE_URL = "https://filmyfly.ml"
 MAX_PAGE = 114
 PAGES_PER_RUN = 114
@@ -70,12 +70,17 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
         title_tag = item.find('div', class_='row-title')
         link_tag = item.find('a')
         if not title_tag or not link_tag:
-            return None
+            return []
 
         movie_title = title_tag.get_text(strip=True)
-        prev = existing_map.get(movie_title)
-        if not force_rescrape and prev and (prev.get('qualities') or prev.get('parts')):
-            return prev
+        if not force_rescrape:
+            split_prefix = movie_title + " ["
+            split_prevs = [v for k, v in existing_map.items() if k.startswith(split_prefix)]
+            if split_prevs:
+                return split_prevs
+            prev = existing_map.get(movie_title)
+            if prev and (prev.get('qualities') or prev.get('parts')):
+                return [prev]
         relative_movie_link = link_tag.get('href')
         movie_link = BASE_URL + relative_movie_link if relative_movie_link.startswith('/') else relative_movie_link
 
@@ -203,10 +208,6 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
                     elif "zip" in t_str.lower() and ("ep" in t_str.lower() or "audio" in t_str.lower()):
                         current_part = "ZIP"
 
-        parts_str = ""
-        qualities_str = ""
-        final_link = ""
-
         valid_parts = []
         for p_lbl in parts_order:
             best = pick_best(parts_data[p_lbl]['q'], parts_data[p_lbl]['fb'])
@@ -214,42 +215,64 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
                 valid_parts.append((p_lbl, best, parts_data[p_lbl]['q']))
 
         zip_best = pick_best(zip_q_map, zip_fallback)
-        if len(valid_parts) > 1:
-            if zip_best:
-                final_link = zip_best
-                qualities_str = format_qualities(zip_q_map)
-            else:
-                final_link = valid_parts[0][1]
-                parts_str = "|".join(f"{p_lbl}|{p_url}" for p_lbl, p_url, _ in valid_parts)
-                qualities_str = format_qualities(valid_parts[0][2])
-        elif len(valid_parts) == 1:
-            final_link = valid_parts[0][1]
-            qualities_str = format_qualities(valid_parts[0][2])
-        else:
-            final_link = zip_best
-            qualities_str = format_qualities(zip_q_map)
+        out_entries = []
 
-        if not final_link:
+        if len(valid_parts) > 1 or (len(valid_parts) >= 1 and zip_best):
+            for p_lbl, p_best, p_q_map in valid_parts:
+                lbl_tag = "Main" if p_lbl == "MAIN" else p_lbl
+                out_entries.append({
+                    'title': f"{movie_title} [{lbl_tag}]",
+                    'poster': poster_url,
+                    'download_link': p_best,
+                    'qualities': format_qualities(p_q_map),
+                    'parts': ""
+                })
+            if zip_best:
+                out_entries.append({
+                    'title': f"{movie_title} [Full Zip]",
+                    'poster': poster_url,
+                    'download_link': zip_best,
+                    'qualities': format_qualities(zip_q_map),
+                    'parts': ""
+                })
+        elif len(valid_parts) == 1:
+            out_entries.append({
+                'title': movie_title,
+                'poster': poster_url,
+                'download_link': valid_parts[0][1],
+                'qualities': format_qualities(valid_parts[0][2]),
+                'parts': ""
+            })
+        elif zip_best:
+            out_entries.append({
+                'title': movie_title,
+                'poster': poster_url,
+                'download_link': zip_best,
+                'qualities': format_qualities(zip_q_map),
+                'parts': ""
+            })
+
+        if not out_entries:
             all_links = final_soup.find_all('a')
             for a in reversed(all_links):
                 href = a.get('href')
                 txt = a.get_text().lower()
                 if href and ('1080' in txt or 'hd' in txt or 'filesdl' in href or 'drive' in href) and 'contact' not in href and 'index' not in href:
-                    final_link = href.replace("/drive/", "/cloud/")
+                    out_entries.append({
+                        'title': movie_title,
+                        'poster': poster_url,
+                        'download_link': href.replace("/drive/", "/cloud/"),
+                        'qualities': "",
+                        'parts': ""
+                    })
                     break
 
-        if final_link:
-            print(f"Added link ({len(valid_parts)} parts) for: {movie_title}")
-            return {
-                'title': movie_title,
-                'poster': poster_url,
-                'download_link': final_link,
-                'qualities': qualities_str,
-                'parts': parts_str
-            }
+        if out_entries:
+            print(f"Added {len(out_entries)} entry/entries ({len(valid_parts)} parts, zip={'yes' if zip_best else 'no'}) for: {movie_title}")
+            return out_entries
     except Exception as e:
         print(f"Error parsing item: {e}")
-    return None
+    return []
 
 def scrape_movies(start_page, end_page, existing_map=None, force_rescrape=False):
     movies_data = []
@@ -268,7 +291,7 @@ def scrape_movies(start_page, end_page, existing_map=None, force_rescrape=False)
             results = list(executor.map(lambda it: scrape_single_item(it, existing_map, force_rescrape), items))
             for r in results:
                 if r:
-                    movies_data.append(r)
+                    movies_data.extend(r)
 
     return movies_data
 
@@ -298,7 +321,13 @@ def update_playlist(movies, prepend=False, overwrite_existing=False):
     existing = load_existing_playlist()
     if overwrite_existing:
         fresh_map = {(m['title'] or m['download_link']): m for m in movies}
-        existing = [fresh_map.get(m['title'] or m['download_link'], m) for m in existing]
+        # Remove old unsplit single entry when fresh split entries exist for that base title
+        split_bases = {re.sub(r'\s+\[[^\]]+\]$', '', m['title']) for m in movies if m['title'].endswith(']')}
+        existing = [
+            fresh_map.get(m['title'] or m['download_link'], m)
+            for m in existing
+            if (m['title'] not in split_bases) or (m['title'] in fresh_map)
+        ]
     seen = set()
     merged = []
     ordered = (movies + existing) if prepend else (existing + movies)
@@ -321,13 +350,17 @@ def update_playlist(movies, prepend=False, overwrite_existing=False):
 
 if __name__ == "__main__":
     resolve_base_url()
-    start_page, end_page, is_backfill = get_page_range()
-    print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page}")
+    force_all = os.environ.get("FORCE_RESCRAPE", "").strip().lower() in ("1", "true", "yes")
+    if force_all:
+        start_page, end_page, is_backfill = 1, MAX_PAGE, True
+    else:
+        start_page, end_page, is_backfill = get_page_range()
+    print(f"Mode: {'backfill' if is_backfill else 'latest'} | Pages: {start_page} to {end_page} | force_all={force_all}")
     existing_map = {m['title']: m for m in load_existing_playlist()}
     movies = scrape_movies(start_page, end_page, existing_map, force_rescrape=is_backfill)
     if movies:
         update_playlist(movies, prepend=(start_page == 1), overwrite_existing=is_backfill)
     else:
         print("No new movies found.")
-    if is_backfill:
+    if is_backfill and not force_all:
         save_next_page(end_page)
