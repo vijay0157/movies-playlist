@@ -130,12 +130,16 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
                 return "720p HD"
             if "1080" in txt and "hevc" in txt:
                 return "1080p HEVC 10bit" if is_10bit else "1080p HEVC"
+            if "1080" in txt and "uhd" in txt:
+                return "1080p UHD"
             if "1080" in txt and "web" in txt:
                 return "1080p WEB-DL"
             if "1080" in txt:
                 return "1080p HD"
             if "2160" in txt and "hevc" in txt:
                 return "2160p HEVC 10bit" if is_10bit else "2160p HEVC"
+            if "2160" in txt and "uhd" in txt:
+                return "2160p UHD"
             if "2160" in txt and "web" in txt:
                 return "2160p WEB-DL"
             if "2160" in txt:
@@ -145,8 +149,8 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
         Q_ORDER = [
             "480p HEVC", "480p HEVC 10bit", "480p HD",
             "720p HEVC", "720p HEVC 10bit", "720p HD", "720p WEB-DL",
-            "1080p HEVC", "1080p HEVC 10bit", "1080p HD", "1080p WEB-DL",
-            "2160p HEVC", "2160p HEVC 10bit", "2160p HD", "2160p WEB-DL",
+            "1080p HEVC", "1080p HEVC 10bit", "1080p HD", "1080p UHD", "1080p WEB-DL",
+            "2160p HEVC", "2160p HEVC 10bit", "2160p HD", "2160p UHD", "2160p WEB-DL",
         ]
 
         def format_qualities(qm):
@@ -173,14 +177,14 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
         zip_q_map = {}
         zip_fallback = ""
         current_part = "MAIN"
-        last_heading = ""
-        auto_part_idx = 1
         part_pat = re.compile(
             r'(Part[-\s]*0*\d+(?:\s*\([^)]*\))?'
             r'|Ep(?:isodes?)?\.?[-\s]*\d+(?:\s*(?:-|to|–)\s*\d+)?'
             r'|Vol(?:ume)?\.?[-\s]*0*\d+'
             r'|Season[-\s]*0*\d+'
-            r'|CD[-\s]*0*\d+)',
+            r'|CD[-\s]*0*\d+'
+            r'|Disc[-\s]*0*\d+'
+            r'|Batch[-\s]*0*\d+)',
             re.I,
         )
 
@@ -200,10 +204,6 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
                         if "1080" in txt or "hd" in txt or "cloud" in href:
                             zip_fallback = href
                     else:
-                        if last_heading and q_key and current_part in parts_data and q_key in parts_data[current_part]['q']:
-                            auto_part_idx += 1
-                            current_part = last_heading if last_heading not in parts_data else f"Part-{auto_part_idx:02d}"
-                            last_heading = ""
                         if current_part not in parts_data:
                             parts_data[current_part] = {'q': {}, 'fb': ''}
                             parts_order.append(current_part)
@@ -219,14 +219,8 @@ def scrape_single_item(item, existing_map, force_rescrape=False):
                     pm = part_pat.search(t_str)
                     if pm:
                         current_part = re.sub(r'\s+', ' ', pm.group(1)).strip()
-                        last_heading = ""
                     elif "zip" in t_str.lower() and ("ep" in t_str.lower() or "audio" in t_str.lower()):
                         current_part = "ZIP"
-                        last_heading = ""
-                    elif not any(skip in t_str.lower() for skip in ("file size", "created by", "linkmake", "login", "signup", "privacy", "dmca", "contact", "we provides")):
-                        cleaned = re.sub(r'^[<>=×x~\-\s]+|[<>=×x~\-\s]+$', '', t_str).strip()
-                        if 2 <= len(cleaned) <= 50:
-                            last_heading = cleaned
 
         valid_parts = []
         for p_lbl in parts_order:
