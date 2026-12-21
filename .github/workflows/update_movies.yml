@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '23 * * * *' # हर घंटे :23 पर ऑटोमैटिक रन होगा (off-peak minute)
   workflow_dispatch: # मैन्युअली भी रन करने का बटन मिलेगा
+    inputs:
+      force_rescrape:
+        description: 'Re-scrape all pages to split multi-part & ZIP series into separate entries'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write # GITHUB_TOKEN को फाइल राइट और पुश करने की परमिशन देता है
@@ -27,6 +33,8 @@ jobs:
         pip install requests beautifulsoup4
 
     - name: Run Scraper Script
+      env:
+        FORCE_RESCRAPE: ${{ github.event.inputs.force_rescrape || 'false' }}
       run: python scraper.py
 
     - name: Commit and Push Changes
